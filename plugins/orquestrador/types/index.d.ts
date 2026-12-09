@@ -21,6 +21,8 @@ export type Delegada = {
   escalada?: boolean
   /** arquivos citados no prompt (minúsculos, com /), para detectar conflito */
   arquivos?: string[]
+  /** impressão do pedido inteiro (modelo, título e prompt), para deduplicar delegações */
+  chave?: string
 }
 
 /** Uma rodada de revisão do Codex (somente leitura) num repositório escolhido. */

@@ -3,7 +3,13 @@ import { expect, test } from 'claude-code/testing'
 
 const START = 'mcp__ccd_session__start_session'
 
-function engine(on: any, modelo: string, enviados: Record<string, unknown>[]) {
+// $.store sintético (o mesmo para "as duas sessões" do teste: orquestrador e delegada).
+function engine(on: any, modelo: string, enviados: Record<string, unknown>[], guardado: Record<string, unknown> = {}) {
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: guardado[e.key] ?? null }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
+    guardado[e.key] = e.value
+    return { value: { isSet: true } }
+  })
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'orquestrar' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__orquestrador__recomendar_modelo' } }))
@@ -21,6 +27,7 @@ function engine(on: any, modelo: string, enviados: Record<string, unknown>[]) {
     enviados.push(e)
     return { result: 'started local_abc' }
   })
+  return guardado
 }
 
 test('sessão Opus: recomenda modelo e delega com protocolo de retorno', async ($, on) => {
@@ -81,10 +88,12 @@ test('sessão executora não pode delegar', async ($, on) => {
   engine(on, 'claude-opus-5-5', enviados)
   on('prompt.submit', (_: unknown, e: unknown) => e)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.prompt.submit({ text: 'faça X\n---\n[AGENTE-EXECUTOR] você é executor' })
+  // O orquestrador delega; a delegada recebe o prompt com o token de uso único.
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'X', prompt: 'Renomear foo em a.py' })
+  await $.prompt.submit({ text: String(enviados[0]?.prompt) })
   const r = await $.tool.call({ tool: START, initiation: 'user_asked', title: 't', prompt: 'p' })
   expect(String(r.deny)).toContain('não delega')
-  expect(enviados.length).toBe(0)
+  expect(enviados.length).toBe(1)
 })
 
 test('lembrete no pedido e trava única de edição antes de classificar', async ($, on) => {
@@ -263,13 +272,7 @@ test('bloqueio de delegada já escalada ou no Opus não sugere nova escalada', a
 
 test('/orquestrar teto muda o teto, persiste no store e vale na delegação', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
-  const guardado: Record<string, unknown> = {}
-  on('store.get', (_: unknown, e: { key: string }) => ({ value: guardado[e.key] }))
-  on('store.set', (_: unknown, e: { key: string; value: unknown }) => {
-    guardado[e.key] = e.value
-    return { value: { isSet: true } }
-  })
+  const guardado = engine(on, 'claude-opus-5-5', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const padrao = await $.command.run({ command: 'orquestrar', args: 'status' })
   expect(String((padrao as { text?: string }).text)).toContain('Opus medium')

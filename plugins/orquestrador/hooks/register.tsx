@@ -44,6 +44,107 @@ const REVISAR = 'mcp__orquestrador__revisar_codex'
 
 const START = 'mcp__ccd_session__start_session'
 const MARCA = '[AGENTE-EXECUTOR]'
+// A marca só vale com o token de uso único que o orquestrador grava em $.store ao
+// delegar: texto colado, citado ou repassado com a marca (sem token válido) não muda nada.
+const MARCA_TOKEN = /^\[AGENTE-EXECUTOR\] \(token ([a-z0-9-]{16,64})\) Você é um agente executor \(/m
+const CHAVE_TOKENS = 'executores'
+const TOKEN_VALIDADE_MS = 24 * 60 * 60 * 1000
+// Origens que nunca vêm do fluxo de delegação: nem ligam o executor, nem registram desfecho.
+// O usuário (composer/bridge) cola texto; plugins, notificações e canais repassam texto.
+const ORIGEM_NAO_FLUXO = new Set([
+  'plugin',
+  'task-notification',
+  'scheduled-trigger',
+  'channel',
+  'observer',
+  'observer-activity',
+])
+const ORIGEM_USUARIO = new Set(['composer', 'bridge'])
+const ORIGEM_REPASSE = new Set(['peer', 'peer-send-message', 'projects-relay'])
+
+type Origem = { kind?: string } | undefined
+
+/** Relatório de delegada só conta vindo do fluxo: nunca do teclado do usuário nem de plugin. */
+function origemAceitaRelatorio(o: Origem): boolean {
+  const k = o?.kind
+  return !(k && (ORIGEM_USUARIO.has(k) || ORIGEM_NAO_FLUXO.has(k)))
+}
+
+/** O prompt inicial da delegada chega pelo app, nunca repassado por outra sessão ou plugin. */
+function origemAceitaExecutor(o: Origem): boolean {
+  const k = o?.kind
+  return !(k && (ORIGEM_NAO_FLUXO.has(k) || ORIGEM_REPASSE.has(k)))
+}
+
+type Tokens = Record<string, number>
+
+async function lerTokens($: EngineInterface): Promise<Tokens> {
+  const v = (await $.store.get(CHAVE_TOKENS)) as unknown
+  if (!v || typeof v !== 'object') return {}
+  const out: Tokens = {}
+  for (const [k, t] of Object.entries(v as Record<string, unknown>)) if (typeof t === 'number') out[k] = t
+  return out
+}
+
+function novoToken(): string {
+  return crypto.randomUUID().toLowerCase()
+}
+
+/** Grava o token antes de delegar; erro aqui sobe e a delegação é recusada (falha fechada). */
+async function gravarToken($: EngineInterface, token: string): Promise<void> {
+  const agora = await $.clock.now()
+  const atuais = await lerTokens($)
+  const vivos = Object.entries(atuais)
+    .filter(([, t]) => agora - t < TOKEN_VALIDADE_MS)
+    .slice(-49)
+  await $.store.set(CHAVE_TOKENS, Object.fromEntries([...vivos, [token, agora]]))
+}
+
+/** Confere e consome o token: vale uma vez, dentro da validade. Erro de leitura = não vale. */
+async function consumirToken($: EngineInterface, token: string): Promise<boolean> {
+  try {
+    const agora = await $.clock.now()
+    const atuais = await lerTokens($)
+    const t = atuais[token]
+    if (t === undefined || agora - t >= TOKEN_VALIDADE_MS) return false
+    delete atuais[token]
+    await $.store.set(CHAVE_TOKENS, atuais)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Teto de delegadas em andamento ao mesmo tempo (/orquestrar paralelas <n>).
+const PARALELAS_PADRAO = 3
+const PARALELAS_MAX = 10
+// Uma delegada "em andamento" sem relatório há mais que isso não conta para o teto.
+const ANDAMENTO_VELHO_MS = 12 * 60 * 60 * 1000
+let PARALELAS = PARALELAS_PADRAO
+// Delegações aceitas pelo hook e ainda não registradas (start_session em curso).
+const PENDENTES = new Set<string>()
+
+async function carregarParalelas($: EngineInterface): Promise<void> {
+  try {
+    const v = await $.store.get('paralelas')
+    PARALELAS = typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= PARALELAS_MAX ? v : PARALELAS_PADRAO
+  } catch {
+    PARALELAS = PARALELAS_PADRAO
+  }
+}
+
+/** Impressão do pedido inteiro (sem cortar), para deduplicar delegações idênticas. */
+function chavePedido(titulo: string, prompt: string, model: string | undefined): string {
+  const t = `${model ?? 'opus'}\u0000${titulo}\u0000${prompt}`.toLowerCase().replace(/\s+/g, ' ').trim()
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0
+  }
+  return `${t.length.toString(36)}-${h1.toString(36)}-${h2.toString(36)}`
+}
 const SET_EFFORT = 'mcp__ccd_session_mgmt__set_session_effort'
 const STOP = 'mcp__ccd_session_mgmt__stop_session'
 const PAINEL = 'delegadas'
@@ -148,9 +249,16 @@ type Classificacao = { nivel: Nivel; esforco: Esforco; motivo: string }
 
 // Cache das respostas do Haiku (esforço bruto, antes do teto): a mesma tarefa
 // repetida não gasta outra chamada. Some quando a sessão recarrega.
+// A chave é o texto inteiro, nunca cortado: duas tarefas com o mesmo começo não
+// dividem resultado. Texto acima do limite não entra nem sai do cache.
 const CACHE = new Map<string, Classificacao>()
-const chaveCache = (t: string): string => t.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 2000)
-function guardarCache(k: string, c: Classificacao): void {
+const CACHE_MAX_CHAVE = 20000
+const chaveCache = (t: string): string | undefined => {
+  const k = t.toLowerCase().replace(/\s+/g, ' ').trim()
+  return k.length <= CACHE_MAX_CHAVE ? k : undefined
+}
+function guardarCache(k: string | undefined, c: Classificacao): void {
+  if (k === undefined) return
   if (CACHE.size >= 100) CACHE.delete(CACHE.keys().next().value as string)
   CACHE.set(k, c)
 }
@@ -202,7 +310,7 @@ async function classificar($: EngineInterface, tarefa: string): Promise<Classifi
       ? { ...c, esforco: limitar(c.nivel, pedido), motivo: `${c.motivo} · esforço pedido no texto: ${pedido}` }
       : c
   const chave = chaveCache(tarefa)
-  const emCache = CACHE.get(chave)
+  const emCache = chave === undefined ? undefined : CACHE.get(chave)
   if (emCache) {
     return comPedido({
       nivel: emCache.nivel,
@@ -210,14 +318,21 @@ async function classificar($: EngineInterface, tarefa: string): Promise<Classifi
       motivo: `${emCache.motivo} (em cache)`,
     })
   }
-  const r = await $.model.complete({
-    model: 'haiku',
-    effort: 'low',
-    maxTokens: 300,
-    timeoutMs: 20000,
-    system: classificador(),
-    prompt: `<tarefa>\n${tarefa}\n</tarefa>`,
-  })
+  let r: Awaited<ReturnType<EngineInterface['model']['complete']>>
+  try {
+    r = await $.model.complete({
+      model: 'haiku',
+      effort: 'low',
+      maxTokens: 300,
+      timeoutMs: 20000,
+      system: classificador(),
+      prompt: `<tarefa>\n${tarefa}\n</tarefa>`,
+    })
+  } catch {
+    // Erro do classificador: reclassifica pela heurística desta mesma entrada,
+    // sem cache (nada de reaproveitar o resultado de outra tarefa).
+    return comPedido({ ...base, motivo: `${base.motivo} (classificador indisponível)` })
+  }
   if (r.isAnswered) {
     const m = r.text.match(/\{[\s\S]*\}/)
     if (m) {
@@ -268,12 +383,12 @@ const REGRAS_EXECUTOR = [
   'Esta sessão é um agente executor subordinado a uma sessão orquestradora. Execute só a tarefa recebida; não inicie outras sessões nem delegue. Se ficar bloqueado por uma decisão que só o orquestrador ou o usuário pode tomar, envie UMA pergunta curta ao orquestrador com SendMessage e encerre o turno. A mensagem final começa com "TAREFA CONCLUÍDA: <título>" ou "TAREFA BLOQUEADA: <motivo>".',
 ].join('\n')
 
-function protocolo(titulo: string, modelo: string): string {
+function protocolo(titulo: string, modelo: string, token: string): string {
   return [
     '',
     '',
     '---',
-    `${MARCA} Você é um agente executor (${modelo}) subordinado a uma sessão orquestradora (Opus), que lhe delegou a tarefa "${titulo}".`,
+    `${MARCA} (token ${token}) Você é um agente executor (${modelo}) subordinado a uma sessão orquestradora (Opus), que lhe delegou a tarefa "${titulo}".`,
     '- Execute só esta tarefa; não inicie outras sessões nem delegue.',
     '- Se ficar bloqueado por uma decisão que só o orquestrador ou o usuário pode tomar, envie UMA pergunta curta ao orquestrador com SendMessage e encerre o turno.',
     `- Ao terminar, sua mensagem final DEVE começar com "TAREFA CONCLUÍDA: ${titulo}" (ou "TAREFA BLOQUEADA: <motivo>"), seguida de: arquivos alterados, testes executados e resultado, pendências. Os primeiros 400 caracteres chegam ao orquestrador automaticamente, então o essencial vem primeiro.`,
@@ -288,6 +403,42 @@ const LEMBRETE = [
 ].join(' ')
 
 const EDICAO = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit'])
+const SHELL = new Set(['Bash', 'PowerShell'])
+
+// Comandos de shell que escrevem em arquivo ou no repositório. Na dúvida (sem comando
+// legível), conta como escrita: a trava falha fechada.
+const ESCRITA_SHELL = new RegExp(
+  [
+    String.raw`\btee\b`,
+    String.raw`\bsed\s+(?:-[^\s]*\s+)*-[a-z]*i`,
+    String.raw`\bperl\s+-[a-z]*[pi]`,
+    String.raw`(?:^|[\s;&|(])(?:rm|rmdir|mv|cp|mkdir|touch|chmod|chown|ln|truncate|dd|install|patch|unzip|tar)\s`,
+    String.raw`\bgit\s+(?:-C\s+\S+\s+)?(?:commit|apply|am|checkout|switch|restore|reset|merge|rebase|cherry-pick|revert|stash|push|rm|mv|clean|add|tag|init|clone|pull|worktree)\b`,
+    String.raw`\b(?:npm|pnpm|yarn|bun|pip3?|uv|cargo|go|dotnet|gem)\s+(?:install|i|add|remove|rm|uninstall|update|upgrade|publish|init|new)\b`,
+    String.raw`\b(?:python3?|py|node|deno|ruby)\s+(?:-\w+\s+)*-[ce]\b`,
+    String.raw`\b(?:Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|Set-ItemProperty|Expand-Archive|Compress-Archive|Export-Csv)\b`,
+    String.raw`(?:^|[\s;&|(])(?:ni|ri|del|erase|move|copy|ren|sc|ac)\s`,
+    String.raw`WriteAll(?:Text|Bytes|Lines)|AppendAll(?:Text|Lines)|\[IO\.File\]`,
+  ].join('|'),
+  'i',
+)
+
+function semRedirecaoInofensiva(cmd: string): string {
+  return cmd
+    .replace(/\d*>&\d/g, ' ')
+    .replace(/\d*>>?\s*(?:\/dev\/null|\$null|nul)\b/gi, ' ')
+    .replace(/[=-]>/g, ' ')
+}
+
+/** O comando de shell escreve? Sem comando em texto, responde que sim (falha fechada). */
+function shellEscreve(comando: unknown): boolean {
+  if (typeof comando !== 'string' || !comando.trim()) return true
+  const c = semRedirecaoInofensiva(comando)
+  return /(?:^|[^<])>/.test(c) || ESCRITA_SHELL.test(c)
+}
+
+const TRAVA_EDICAO =
+  'Modo orquestrador: antes da primeira edição deste pedido, divida-o em subtarefas, chame mcp__orquestrador__recomendar_modelo para cada uma e delegue as "simples" e "media" com mcp__ccd_session__start_session. Se esta edição pertence a uma subtarefa "complexa" que fica com você, repita a chamada: a trava vale uma vez por pedido.'
 
 // Próximo nível numa escalada: Haiku → Sonnet → Opus.
 const SUBIR: Record<Nivel, Nivel | undefined> = { simples: 'media', media: 'complexa', complexa: undefined }
@@ -472,11 +623,12 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     await carregarTetos($)
+    await carregarParalelas($)
     await $.command.register({
       name: 'orquestrar',
       description: 'Modo orquestrador: liga, desliga, auto ou status',
       argumentHint:
-        'liga | desliga | auto | status | painel | teto <haiku|sonnet|opus> <esforço> | teto reset | codex [liga|desliga|padrao <regex>]',
+        'liga | desliga | auto | status | painel | teto <haiku|sonnet|opus> <esforço> | teto reset | paralelas <n> | sair-executor | codex [liga|desliga|padrao <regex>]',
     })
     await $.tool.register({
       name: 'recomendar_modelo',
@@ -529,8 +681,9 @@ export const register: Register = on => {
   on('tool.call', { tool: 'mcp__orquestrador__recomendar_modelo' }, async ($, e) => {
     const tarefa = texto((e as Record<string, unknown>).tarefa)
     if (!tarefa.trim()) return { deny: 'Informe a tarefa em "tarefa".' }
-    await update($, classificou, () => true).catch(() => undefined)
     const { nivel, esforco, motivo } = await classificar($, tarefa)
+    // A trava de edição só abre depois de uma classificação que deu certo.
+    await update($, classificou, () => true).catch(() => undefined)
     const m = MODELOS[nivel]
     const resultado = {
       nivel,
@@ -555,7 +708,8 @@ export const register: Register = on => {
     if (!(await estaAtivo($))) return next(e)
     const ent = e as Record<string, unknown>
     const prompt = texto(ent.prompt)
-    if (!prompt || prompt.includes(MARCA)) return next(e)
+    // Sem desvio pela marca no prompt: o teto, a deduplicação e o token valem sempre.
+    if (!prompt) return next(e)
     const titulo = texto(ent.title) || 'tarefa delegada'
     let model = texto(ent.model) || undefined
     const heur = classificarHeuristica(`${titulo}\n${prompt}`)
@@ -573,62 +727,99 @@ export const register: Register = on => {
     const rotulo = `[${curto}] `
     const tituloFinal = titulo.startsWith(rotulo) ? titulo : (rotulo + titulo).slice(0, 59)
     const arquivos = arquivosDe(prompt)
+    const agoraInicio = await $.clock.now()
     const emAndamento = (await read($, delegadas)).filter(d => d.estado === 'andamento')
-    const choques = emAndamento.flatMap(d => {
-      const comuns = (d.arquivos ?? []).filter(a => arquivos.includes(a))
-      return comuns.length ? [`"${d.titulo}" (${comuns.slice(0, 3).join(', ')})`] : []
-    })
-    const r = await next({
-      ...e,
-      ...(model ? { model } : {}),
-      effort: esforco,
-      title: tituloFinal,
-      prompt: prompt + protocolo(titulo, MODELOS[nivel].nome),
-    })
-    if (!r.deny && !r.isError) {
-      // O start_session limita o effort da filha ao da sessão orquestradora
-      // (em geral medium): high/xhigh/max chegavam como medium. Depois de criada,
-      // a sessão filha recebe o esforço certo por set_session_effort; o app pede
-      // confirmação ao usuário quando o nível passa do desta sessão.
-      const aviso =
-        choques.length && ent.use_worktree !== true
-          ? `[orquestrador] Atenção: "${titulo}" cita arquivos que já estão em ${choques.join('; ')}. Duas sessões não devem editar os mesmos arquivos ao mesmo tempo: aguarde a outra terminar, ou reenvie esta com use_worktree true se ainda não terminou.`
-          : undefined
-      let nota: string | undefined
-      const id = `${r.text ?? ''} ${typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? '')}`.match(
-        /\blocal_[\w-]+/,
-      )?.[0]
-      if (ESFORCOS.indexOf(esforco) > ESFORCOS.indexOf('medium')) {
-        if (id) {
-          try {
-            const s = await $.tool.call({ tool: SET_EFFORT, session_id: id, effort: esforco })
-            nota = s.deny
-              ? `[orquestrador] Não consegui subir o esforço de ${id} para "${esforco}" (${s.deny}). Se fizer sentido, chame ${SET_EFFORT} com session_id "${id}" e effort "${esforco}".`
-              : `[orquestrador] Esforço de ${id} ajustado para "${esforco}" (o start_session limita ao esforço desta sessão).`
-          } catch {
-            nota = `[orquestrador] Chame ${SET_EFFORT} com session_id "${id}" e effort "${esforco}": o start_session limita o esforço ao desta sessão.`
-          }
+    // Deduplicação: o mesmo pedido (texto inteiro) já em andamento ou sendo criado não dispara outra.
+    const chave = chavePedido(titulo, prompt, model)
+    const igual = emAndamento.find(d => d.chave === chave)
+    if (igual || PENDENTES.has(chave)) {
+      return {
+        deny: `[orquestrador] Já há uma delegada idêntica em andamento${igual ? `: "${igual.titulo}"${igual.id ? ` (${igual.id})` : ''}` : ''}. Aguarde o relatório dela em vez de delegar de novo.`,
+      }
+    }
+    // Teto de paralelas: conta as em andamento (recentes) e as que estão sendo criadas.
+    const ativas = emAndamento.filter(d => d.inicio === undefined || agoraInicio - d.inicio < ANDAMENTO_VELHO_MS).length
+    if (ativas + PENDENTES.size >= PARALELAS) {
+      return {
+        deny: `[orquestrador] Teto de ${PARALELAS} delegada(s) em paralelo atingido (${ativas + PENDENTES.size} em andamento). Aguarde um relatório antes de delegar outra; o usuário pode mudar o teto com /orquestrar paralelas <n>.`,
+      }
+    }
+    // Reserva a vaga no mesmo passo síncrono da conferência: duas chamadas simultâneas
+    // não passam juntas pelo teto nem pela deduplicação.
+    PENDENTES.add(chave)
+    try {
+      const choques = emAndamento.flatMap(d => {
+        const comuns = (d.arquivos ?? []).filter(a => arquivos.includes(a))
+        return comuns.length ? [`"${d.titulo}" (${comuns.slice(0, 3).join(', ')})`] : []
+      })
+      // Token de uso único da marca de executor: sem gravar, não delega (falha fechada).
+      const token = novoToken()
+      try {
+        await gravarToken($, token)
+      } catch {
+        return {
+          deny: '[orquestrador] Não consegui registrar o token do agente executor; a delegação não foi criada. Tente de novo.',
         }
       }
-      const d: Delegada = {
-        titulo,
-        nome: texto(ent.name),
-        nivel,
-        modelo: MODELOS[nivel].nome,
-        esforco,
-        prompt: prompt.slice(0, 2000),
-        inicio: await $.clock.now(),
-        estado: 'andamento',
-        ...(arquivos.length ? { arquivos } : {}),
-        ...(id ? { id } : {}),
-        ...(titulo.endsWith(' (escalada)') ? { escalada: true } : {}),
+      const r = await next({
+        ...e,
+        ...(model ? { model } : {}),
+        effort: esforco,
+        title: tituloFinal,
+        prompt: prompt + protocolo(titulo, MODELOS[nivel].nome, token),
+      })
+      if (!r.deny && !r.isError) {
+        // O start_session limita o effort da filha ao da sessão orquestradora
+        // (em geral medium): high/xhigh/max chegavam como medium. Depois de criada,
+        // a sessão filha recebe o esforço certo por set_session_effort; o app pede
+        // confirmação ao usuário quando o nível passa do desta sessão.
+        const aviso =
+          choques.length && ent.use_worktree !== true
+            ? `[orquestrador] Atenção: "${titulo}" cita arquivos que já estão em ${choques.join('; ')}. Duas sessões não devem editar os mesmos arquivos ao mesmo tempo: aguarde a outra terminar, ou reenvie esta com use_worktree true se ainda não terminou.`
+            : undefined
+        let nota: string | undefined
+        const id = `${r.text ?? ''} ${typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? '')}`.match(
+          /\blocal_[\w-]+/,
+        )?.[0]
+        if (ESFORCOS.indexOf(esforco) > ESFORCOS.indexOf('medium')) {
+          if (id) {
+            try {
+              const s = await $.tool.call({ tool: SET_EFFORT, session_id: id, effort: esforco })
+              nota = s.deny
+                ? `[orquestrador] Não consegui subir o esforço de ${id} para "${esforco}" (${s.deny}). Se fizer sentido, chame ${SET_EFFORT} com session_id "${id}" e effort "${esforco}".`
+                : `[orquestrador] Esforço de ${id} ajustado para "${esforco}" (o start_session limita ao esforço desta sessão).`
+            } catch {
+              nota = `[orquestrador] Chame ${SET_EFFORT} com session_id "${id}" e effort "${esforco}": o start_session limita o esforço ao desta sessão.`
+            }
+          }
+        }
+        const d: Delegada = {
+          titulo,
+          nome: texto(ent.name),
+          nivel,
+          modelo: MODELOS[nivel].nome,
+          esforco,
+          prompt: prompt.slice(0, 2000),
+          inicio: await $.clock.now(),
+          estado: 'andamento',
+          chave,
+          ...(arquivos.length ? { arquivos } : {}),
+          ...(id ? { id } : {}),
+          ...(titulo.endsWith(' (escalada)') ? { escalada: true } : {}),
+        }
+        await update($, delegadas, l => [...l, d].slice(-50)).catch(() => undefined)
+        const avisos = [nota, aviso].filter((x): x is string => x !== undefined)
+        if (avisos.length) return { ...r, context: [...(r.context ?? []), ...avisos] }
       }
-      await update($, delegadas, l => [...l, d].slice(-50)).catch(() => undefined)
-      const avisos = [nota, aviso].filter((x): x is string => x !== undefined)
-      if (avisos.length) return { ...r, context: [...(r.context ?? []), ...avisos] }
+      return r
+    } finally {
+      // Só sai das pendentes depois de registrada (ou recusada): sem janela para duplicar.
+      PENDENTES.delete(chave)
     }
-    return r
-  }).catch(($, e, next) => next(e))
+  }).catch(() => ({
+    // Erro no próprio hook: não delega sem teto, deduplicação e token (falha fechada).
+    deny: '[orquestrador] Erro interno ao preparar a delegação; nada foi criado. Tente de novo ou use /orquestrar desliga.',
+  }))
 
   on('prompt.submit', async ($, e, next) => {
     // Fim do Bash em segundo plano da revisão do Codex: o mod entrega o resultado
@@ -636,9 +827,15 @@ export const register: Register = on => {
     if (e.origin?.kind === 'task-notification' && ehNotificacaoCodex(e.text)) {
       return { drop: 'revisão do Codex concluída; o resultado chega como [REVISÃO-CODEX]' }
     }
-    if (e.text.includes(MARCA)) {
-      await update($, executor, () => true)
-      return next(e)
+    // Marca de executor: só com o token de uso único gravado pelo orquestrador ao delegar,
+    // e nunca vinda de plugin, notificação ou repasse de outra sessão. Texto colado ou
+    // citado com a marca segue como texto comum.
+    const mt = e.text.match(MARCA_TOKEN)
+    if (mt?.[1] && origemAceitaExecutor(e.origin) && !(await read($, executor))) {
+      if (await consumirToken($, mt[1])) {
+        await update($, executor, () => true)
+        return next(e)
+      }
     }
     // Resultado da revisão do Codex (enviado pelo próprio mod): as correções são um
     // pedido novo, então vale a classificação; o texto já traz as instruções.
@@ -650,7 +847,9 @@ export const register: Register = on => {
     // Relatório de um agente executor: registra o desfecho e, se bloqueou, sugere escalar.
     // Se concluiu num repositório escolhido, agenda a revisão do Codex.
     // Não é um pedido novo: sem lembrete e sem nova trava de edição.
-    const rs = relatos(e.text)
+    // Só conta vindo do fluxo: texto digitado/colado pelo usuário ou enviado por plugin
+    // (inclusive uma citação de relatório) não registra desfecho nem dispara revisão.
+    const rs = origemAceitaRelatorio(e.origin) ? relatos(e.text) : []
     if (rs.length && !e.command && (await estaAtivo($))) {
       const { dicas, concluidas } = await registrarRelatos($, e.text, rs).catch(() => ({
         dicas: [] as string[],
@@ -697,15 +896,22 @@ export const register: Register = on => {
     return r
   }).catch(($, e, next) => next(e))
 
+  // Trava de edição: vale para Edit/Write e para escrita por Bash/PowerShell. Falha
+  // fechada: erro ao ler o estado ou ao classificar o comando bloqueia, nunca libera.
   on('tool.call', async ($, e, next) => {
-    if (!EDICAO.has(e.tool)) return next(e)
-    if (!(await estaAtivo($)) || (await read($, classificou)) || (await read($, pedidoCurto))) return next(e)
-    await update($, classificou, () => true)
-    return {
-      deny:
-        'Modo orquestrador: antes da primeira edição deste pedido, divida-o em subtarefas, chame mcp__orquestrador__recomendar_modelo para cada uma e delegue as "simples" e "media" com mcp__ccd_session__start_session. Se esta edição pertence a uma subtarefa "complexa" que fica com você, repita a chamada: a trava vale uma vez por pedido.',
+    const ehEdicao = EDICAO.has(e.tool)
+    if (!ehEdicao && !SHELL.has(e.tool)) return next(e)
+    let liberado: boolean
+    try {
+      const escreve = ehEdicao || shellEscreve((e as Record<string, unknown>).command)
+      liberado = !escreve || !(await estaAtivo($)) || (await read($, classificou)) || (await read($, pedidoCurto))
+    } catch {
+      return { deny: `${TRAVA_EDICAO} (Não consegui conferir o estado da trava; por segurança a escrita foi bloqueada.)` }
     }
-  }).catch(($, e, next) => next(e))
+    if (liberado) return next(e)
+    await update($, classificou, () => true).catch(() => undefined)
+    return { deny: TRAVA_EDICAO }
+  })
 
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e)
@@ -788,12 +994,39 @@ export const register: Register = on => {
       const aberto = await $.ui.open({ id: PAINEL, title: 'Delegadas' })
       avisoTeto = aberto.isPlaced ? 'Painel das delegadas aberto.\n' : 'Esta tela não mostra painéis; use /orquestrar status.\n'
     }
+    // Desfazer o estado executor sem reiniciar: só por comando da pessoa, nunca de plugin.
+    // O modo (auto/ligado/desligado) não muda, então a sessão volta ao estado anterior.
+    if (arg === 'sair-executor' || arg === 'executor sair') {
+      if (e.origin?.kind === 'plugin') {
+        return { text: 'Só a pessoa pode tirar a sessão do estado executor (/orquestrar sair-executor).' }
+      }
+      const era = await read($, executor)
+      await update($, executor, () => false)
+      const m = await read($, modo)
+      return {
+        text: era
+          ? `Estado executor desfeito. Modo orquestrador: ${(await estaAtivo($)) ? 'ATIVO' : 'inativo'} (configuração: ${m}).`
+          : 'Esta sessão não estava no estado executor; nada mudou.',
+      }
+    }
+    if (/^paralelas\b/.test(arg)) {
+      const n = Number(arg.split(/\s+/)[1])
+      if (Number.isInteger(n) && n >= 1 && n <= PARALELAS_MAX) {
+        PARALELAS = n
+        await $.store.set('paralelas', n).catch(() => undefined)
+        avisoTeto = `Teto de delegadas em paralelo agora é ${n}.\n`
+      } else {
+        avisoTeto = `Uso: /orquestrar paralelas <1-${PARALELAS_MAX}> (atual: ${PARALELAS}; padrão ${PARALELAS_PADRAO}).\n`
+      }
+    }
     if (arg === 'liga' || arg === 'ligar' || arg === 'on') await update($, modo, () => 'ligado')
     else if (arg === 'desliga' || arg === 'desligar' || arg === 'off')
       await update($, modo, () => 'desligado')
     else if (arg === 'auto') await update($, modo, () => 'auto')
     if (await read($, executor)) {
-      return { text: 'Esta sessão é um agente executor: ela não orquestra nem delega.' }
+      return {
+        text: 'Esta sessão é um agente executor: ela não orquestra nem delega. Se isso foi engano, use /orquestrar sair-executor.',
+      }
     }
     const ativo = await estaAtivo($)
     const m = await read($, modo)
@@ -819,7 +1052,7 @@ export const register: Register = on => {
     return {
       text:
         avisoTeto +
-        `Tetos de esforço: ${textoTetos()}.
+        `Tetos de esforço: ${textoTetos()}. Delegadas em paralelo: até ${PARALELAS}.
 ` +
         `Modo orquestrador: ${ativo ? 'ATIVO' : 'inativo'} (configuração: ${m}; "auto" liga em sessões Opus).\n` +
         (linhas.length
