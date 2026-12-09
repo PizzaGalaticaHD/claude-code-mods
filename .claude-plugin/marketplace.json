@@ -1,0 +1,8 @@
+{
+  "name": "claude-code-mods",
+  "owner": { "name": "PizzaGalaticaHD" },
+  "plugins": [
+    { "name": "orquestrador", "source": "./plugins/orquestrador" },
+    { "name": "seguir-recomendacao", "source": "./plugins/seguir-recomendacao" }
+  ]
+}

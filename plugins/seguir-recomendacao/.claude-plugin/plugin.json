@@ -1,0 +1,1 @@
+{ "name": "seguir-recomendacao", "version": "0.2.0", "description": "Botão Seguir Recomendação: escreve na caixa de mensagem o próximo passo que a última resposta recomenda, sem enviar", "types": "./types/index.d.ts" }
