@@ -308,7 +308,7 @@ test('conflito de arquivos entre delegadas em andamento gera aviso', async ($, o
   expect((livre as { context?: string[] }).context).toBe(undefined)
 })
 
-test('vocabulário do projeto e cache de classificação', async ($, on) => {
+test('cache de classificação: dez pedidos distintos fazem dez chamadas; dez equivalentes fazem uma', async ($, on) => {
   let chamadas = 0
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'orquestrar' } }))
@@ -319,11 +319,26 @@ test('vocabulário do projeto e cache de classificação', async ($, on) => {
     return { value: { isAnswered: true, text: '{"nivel":"simples","motivo":"x"}', usage: {} } }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const t = 'Listar os arquivos de teste do módulo X'
-  await $.tool.call({ tool: 'mcp__orquestrador__recomendar_modelo', tarefa: t })
-  const b = await $.tool.call({ tool: 'mcp__orquestrador__recomendar_modelo', tarefa: `  ${t.toUpperCase()}  ` })
-  expect(chamadas).toBe(1)
-  expect(String(b.result)).toContain('em cache')
+  const classificar = (tarefa: string) =>
+    $.tool.call({ tool: 'mcp__orquestrador__recomendar_modelo', tarefa })
+  for (let i = 1; i <= 10; i++) {
+    const resultado = await classificar(`Listar os arquivos de teste do módulo ${i}`)
+    expect(String(resultado.result)).not.toContain('em cache')
+  }
+  expect(chamadas).toBe(10)
+
+  const tarefa = 'Listar os arquivos de teste do módulo compartilhado'
+  const inicial = await classificar(tarefa)
+  const recomendacao = JSON.parse(String(inicial.result))
+  expect(recomendacao.motivo).not.toContain('em cache')
+  for (let i = 1; i < 10; i++) {
+    const repeticao = await classificar(`  ${tarefa.toUpperCase()}  `)
+    expect(JSON.parse(String(repeticao.result))).toEqual({
+      ...recomendacao,
+      motivo: `${recomendacao.motivo} (em cache)`,
+    })
+  }
+  expect(chamadas - 10).toBe(1)
 })
 
 test('painel das delegadas lista estado e botão parar', async ($, on) => {
