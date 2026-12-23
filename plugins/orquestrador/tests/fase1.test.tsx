@@ -21,7 +21,7 @@ function engine(on: any, enviados: Record<string, unknown>[], o: Opcoes = {}) {
   on('command.register', () => ({ value: { command: 'orquestrar' } }))
   on('tool.register', () => ({ value: { tool: REC } }))
   on('session.model', () => ({
-    value: typeof o.modelo === 'function' ? o.modelo() : (o.modelo ?? 'claude-opus-5-5'),
+    value: typeof o.modelo === 'function' ? o.modelo() : (o.modelo ?? 'claude-opus-5-6'),
   }))
   let t = 1000
   on('clock.now', () => ({ value: (t += 5000) }))
@@ -98,7 +98,7 @@ test('token vale uma vez: o mesmo prompt de delegação de novo não religa o ex
 
 test('/orquestrar sair-executor desfaz o estado executor e volta ao modo anterior', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, enviados, { modelo: 'claude-sonnet-5-5' })
+  engine(on, enviados, { modelo: 'claude-sonnet-5-6' })
   on('prompt.submit', (_: unknown, e: unknown) => e)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'orquestrar', args: 'liga' })
@@ -179,7 +179,7 @@ test('erro ao conferir o estado da trava mantém o bloqueio (antes liberava)', a
   engine(on, enviados, {
     modelo: () => {
       if (quebrado) throw new Error('falha sintética')
-      return 'claude-opus-5-5'
+      return 'claude-opus-5-6'
     },
   })
   on('prompt.submit', (_: unknown, e: unknown) => e)
@@ -277,8 +277,8 @@ test('pedidos com o mesmo começo longo não dividem cache nem deduplicação', 
   expect(de_novo.motivo).not.toContain('em cache')
   expect(chamadas).toBe(4)
   // Deduplicação usa o texto inteiro, não os 2.000 primeiros caracteres.
-  expect((await delegar($, 'Lote', `${comum} parte A`, { model: 'claude-sonnet-5-5' })).deny).toBe(undefined)
-  expect((await delegar($, 'Lote', `${comum} parte B`, { model: 'claude-sonnet-5-5' })).deny).toBe(undefined)
+  expect((await delegar($, 'Lote', `${comum} parte A`, { model: 'claude-sonnet-5-6' })).deny).toBe(undefined)
+  expect((await delegar($, 'Lote', `${comum} parte B`, { model: 'claude-sonnet-5-6' })).deny).toBe(undefined)
   expect(enviados.length).toBe(2)
 })
 

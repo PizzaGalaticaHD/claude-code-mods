@@ -32,7 +32,7 @@ function engine(on: any, modelo: string, enviados: Record<string, unknown>[], gu
 
 test('sessão Opus: recomenda modelo e delega com protocolo de retorno', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const rec = await $.tool.call({
@@ -59,9 +59,9 @@ test('sessão Opus: recomenda modelo e delega com protocolo de retorno', async (
   expect(String((cmd as { text?: string }).text)).toContain('ATIVO')
 })
 
-test('tarefa complexa sem model fica no Opus (herda)', async ($, on) => {
+test('tarefa complexa sem model recebe o id do Opus', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({
     tool: START,
@@ -70,14 +70,46 @@ test('tarefa complexa sem model fica no Opus (herda)', async ($, on) => {
     prompt: 'Planejar a migração do schema do banco de dados com segurança e RLS.',
     background: 'x'.repeat(90),
   })
-  expect(enviados[0]?.model).toBe(undefined)
-  expect(String(enviados[0]?.prompt)).toContain('Opus 5.5')
+  expect(enviados[0]?.model).toBe('claude-opus-5-6')
+  expect(String(enviados[0]?.prompt)).toContain('Opus 5.6')
   expect(enviados[0]?.title).toBe('[Opus] Migração do banco')
+})
+
+const COMPLEXA = 'Planejar a migração do schema do banco de dados com segurança e RLS.'
+
+test('mãe em claude-opus-4-8: a filha complexa recebe claude-opus-5-6', async ($, on) => {
+  const enviados: Record<string, unknown>[] = []
+  engine(on, 'claude-opus-4-8', enviados)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'Migração do banco', prompt: COMPLEXA })
+  expect(enviados[0]?.model).toBe('claude-opus-5-6')
+})
+
+test('model explícito é respeitado, também em tarefa complexa', async ($, on) => {
+  const enviados: Record<string, unknown>[] = []
+  engine(on, 'claude-opus-5-6', enviados)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({
+    tool: START, initiation: 'user_asked', title: 'Migração do banco', prompt: COMPLEXA, model: 'claude-sonnet-5-6',
+  })
+  expect(enviados[0]?.model).toBe('claude-sonnet-5-6')
+  expect(enviados[0]?.title).toBe('[Sonnet] Migração do banco')
+})
+
+test('fork e nuvem: o mod não acrescenta model', async ($, on) => {
+  const enviados: Record<string, unknown>[] = []
+  engine(on, 'claude-opus-5-6', enviados)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'a', context: 'fork', prompt: COMPLEXA })
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'b', context: 'fork', prompt: 'Renomear foo em a.py' })
+  await $.tool.call({ tool: START, initiation: 'user_asked', title: 'c', target: 'cloud', prompt: COMPLEXA })
+  expect(enviados.length).toBe(3)
+  expect(enviados.map(e => 'model' in e)).toEqual([false, false, false])
 })
 
 test('sessão Sonnet em modo auto não altera a delegação', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-sonnet-5-5', enviados)
+  engine(on, 'claude-sonnet-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: START, initiation: 'user_asked', title: 't', prompt: 'p' })
   expect(String(enviados[0]?.prompt)).toBe('p')
@@ -85,7 +117,7 @@ test('sessão Sonnet em modo auto não altera a delegação', async ($, on) => {
 
 test('sessão executora não pode delegar', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   on('prompt.submit', (_: unknown, e: unknown) => e)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   // O orquestrador delega; a delegada recebe o prompt com o token de uso único.
@@ -98,7 +130,7 @@ test('sessão executora não pode delegar', async ($, on) => {
 
 test('lembrete no pedido e trava única de edição antes de classificar', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   let ctx: readonly string[] = []
   on('prompt.submit', (_: unknown, e: { context?: readonly string[] }) => {
     ctx = e.context ?? []
@@ -116,7 +148,7 @@ test('lembrete no pedido e trava única de edição antes de classificar', async
 
 test('sessão Sonnet: sem lembrete e sem trava', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-sonnet-5-5', enviados)
+  engine(on, 'claude-sonnet-5-6', enviados)
   let ctx: readonly string[] = []
   on('prompt.submit', (_: unknown, e: { context?: readonly string[] }) => {
     ctx = e.context ?? []
@@ -132,7 +164,7 @@ test('sessão Sonnet: sem lembrete e sem trava', async ($, on) => {
 
 test('recomendar_modelo devolve o par modelo + esforço e respeita esforço pedido', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const rec = await $.tool.call({
     tool: 'mcp__orquestrador__recomendar_modelo',
@@ -149,7 +181,7 @@ test('recomendar_modelo devolve o par modelo + esforço e respeita esforço pedi
 
 test('delegação sem effort recebe o da classificação; effort dado é mantido', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: START, initiation: 'user_asked', title: 'a', prompt: 'Renomear foo em a.py' })
   expect(enviados[0]?.effort).toBe('low')
@@ -164,7 +196,7 @@ test('delegação sem effort recebe o da classificação; effort dado é mantido
 
 test('follow-up curto não traz lembrete nem trava; após pergunta, traz', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   let ctx: readonly string[] = []
   on('prompt.submit', (_: unknown, e: { context?: readonly string[] }) => {
     ctx = e.context ?? []
@@ -187,7 +219,7 @@ test('follow-up curto não traz lembrete nem trava; após pergunta, traz', async
 test('esforço acima de medium: sobe a sessão filha com set_session_effort', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
   const ajustes: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   on('tool.call', { tool: 'mcp__ccd_session_mgmt__set_session_effort' }, (_: unknown, e: Record<string, unknown>) => {
     ajustes.push(e)
     return { result: 'ok' }
@@ -197,7 +229,7 @@ test('esforço acima de medium: sobe a sessão filha com set_session_effort', as
     tool: START,
     initiation: 'user_asked',
     title: 'Corrigir bug do parser',
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-5-6',
     effort: 'high',
     prompt: 'Corrigir o bug do parser em `p.ts` e escrever o teste.',
     background: 'x'.repeat(90),
@@ -211,7 +243,7 @@ test('esforço acima de medium: sobe a sessão filha com set_session_effort', as
 test('esforço low/medium: não chama set_session_effort', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
   const ajustes: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   on('tool.call', { tool: 'mcp__ccd_session_mgmt__set_session_effort' }, (_: unknown, e: Record<string, unknown>) => {
     ajustes.push(e)
     return { result: 'ok' }
@@ -231,7 +263,7 @@ test('esforço low/medium: não chama set_session_effort', async ($, on) => {
 
 test('relatório concluído/bloqueado atualiza o estado e o status mostra totais', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   let ctx: readonly string[] = []
   on('prompt.submit', (_: unknown, e: { context?: readonly string[] }) => {
     ctx = e.context ?? []
@@ -245,7 +277,7 @@ test('relatório concluído/bloqueado atualiza o estado e o status mostra totais
   await $.prompt.submit({ text: 'TAREFA BLOQUEADA: Listar testes precisa de decisão sobre b.py' })
   const dica = ctx.join(' ')
   expect(dica).toContain('escalone UMA vez')
-  expect(dica).toContain('claude-sonnet-5-5')
+  expect(dica).toContain('claude-sonnet-5-6')
   expect(dica).toContain('Listar os testes de b.py')
   const cmd = await $.command.run({ command: 'orquestrar', args: 'status' })
   const t = String((cmd as { text?: string }).text)
@@ -256,7 +288,7 @@ test('relatório concluído/bloqueado atualiza o estado e o status mostra totais
 
 test('bloqueio de delegada já escalada ou no Opus não sugere nova escalada', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   let ctx: readonly string[] = []
   on('prompt.submit', (_: unknown, e: { context?: readonly string[] }) => {
     ctx = e.context ?? []
@@ -272,7 +304,7 @@ test('bloqueio de delegada já escalada ou no Opus não sugere nova escalada', a
 
 test('/orquestrar teto muda o teto, persiste no store e vale na delegação', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  const guardado = engine(on, 'claude-opus-5-5', enviados)
+  const guardado = engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const padrao = await $.command.run({ command: 'orquestrar', args: 'status' })
   expect(String((padrao as { text?: string }).text)).toContain('Opus medium')
@@ -291,7 +323,7 @@ test('/orquestrar teto muda o teto, persiste no store e vale na delegação', as
 
 test('pedido curto não leva trava de edição', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   on('prompt.submit', (_: unknown, e: unknown) => e)
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'ok' }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -302,7 +334,7 @@ test('pedido curto não leva trava de edição', async ($, on) => {
 
 test('conflito de arquivos entre delegadas em andamento gera aviso', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: START, initiation: 'user_asked', title: 'Um', prompt: 'Renomear foo em src/a.py' })
   const r = await $.tool.call({ tool: START, initiation: 'user_asked', title: 'Dois', prompt: 'Ajustar SRC/A.py e rodar testes' })
@@ -316,7 +348,7 @@ test('cache de classificação: dez pedidos distintos fazem dez chamadas; dez eq
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'orquestrar' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__orquestrador__recomendar_modelo' } }))
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   on('model.complete', () => {
     chamadas += 1
     return { value: { isAnswered: true, text: '{"nivel":"simples","motivo":"x"}', usage: {} } }
@@ -346,7 +378,7 @@ test('cache de classificação: dez pedidos distintos fazem dez chamadas; dez eq
 
 test('painel das delegadas lista estado e botão parar', async ($, on) => {
   const enviados: Record<string, unknown>[] = []
-  engine(on, 'claude-opus-5-5', enviados)
+  engine(on, 'claude-opus-5-6', enviados)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: START, initiation: 'user_asked', title: 'Renomear foo', prompt: 'Renomear foo em a.py' })
@@ -360,4 +392,52 @@ test('painel das delegadas lista estado e botão parar', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /Renomear foo/ }))?.text).toContain('Haiku')
   expect(await ui.find({ type: 'Button' })).toBeDefined()
   await ui.unmount()
+})
+
+const FAIXA = {
+  plugin: 'orquestrador',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 10,
+    bodyColumns: 80,
+    scroll: { offset: 0, bodyRows: 9 },
+    view: {},
+  },
+}
+
+function outroMod(on: any) {
+  on('ui.render', ($: any, e: any) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>outro mod</Text>
+  })
+}
+
+test('faixa com o modo ativo mostra o texto e o conteúdo de next', async ($, on) => {
+  engine(on, 'claude-opus-5-6', [])
+  outroMod(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...FAIXA, surface })
+    expect(await ui.find({ type: 'Text', text: /Orquestrador ativo/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /outro mod/ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('faixa na sessão executora mostra o texto e o conteúdo de next', async ($, on) => {
+  const token = 'a1b2c3d4-0000-4000-8000-000000000000'
+  engine(on, 'claude-sonnet-5-6', [], { executores: { [token]: 1000 } })
+  outroMod(on)
+  on('prompt.submit', (_: unknown, e: unknown) => e)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.prompt.submit({ text: `faça X\n---\n[AGENTE-EXECUTOR] (token ${token}) Você é um agente executor (Sonnet 5.6)` })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...FAIXA, surface })
+    expect(await ui.find({ type: 'Text', text: /Agente executor/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /outro mod/ })).toBeDefined()
+    await ui.unmount()
+  }
 })

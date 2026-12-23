@@ -151,8 +151,8 @@ const PAINEL = 'delegadas'
 
 const MODELOS: Record<Nivel, { id: string; nome: string; esforco: Esforco }> = {
   simples: { id: 'claude-haiku-5-5', nome: 'Haiku 5.5', esforco: 'low' },
-  media: { id: 'claude-sonnet-5-5', nome: 'Sonnet 5.5', esforco: 'medium' },
-  complexa: { id: 'claude-opus-5-5', nome: 'Opus 5.5', esforco: 'medium' },
+  media: { id: 'claude-sonnet-5-6', nome: 'Sonnet 5.6', esforco: 'medium' },
+  complexa: { id: 'claude-opus-5-6', nome: 'Opus 5.6', esforco: 'medium' },
 }
 
 // Escala de esforço e regras inspiradas no effortless (github.com/HeyCubit/effortless, MIT).
@@ -365,7 +365,7 @@ const REGRAS = [
   'O usuário ativou o modo orquestrador nesta sessão: você coordena e delega, e agentes mais baratos executam e reportam a você. Ter este modo ligado equivale a o usuário ter pedido, em palavras, que cada subtarefa delegável rode na sua própria sessão.',
   '1. Divida o pedido em subtarefas, cada uma com arquivos/área e critério de pronto.',
   '2. Para cada subtarefa, chame a ferramenta mcp__orquestrador__recomendar_modelo e siga o par modelo + esforço que ela indicar: simples → Haiku; media → Sonnet; complexa → fica com o Opus (faça você mesmo nesta sessão, ou delegue a uma sessão Opus só quando for grande e independente). O esforço (low, medium, high, xhigh, max) vem junto: o par mais barato que ainda faz o trabalho bem.',
-  '3. Delegue com mcp__ccd_session__start_session: initiation "user_asked", context "fresh", model = o id recomendado (omita para Opus), effort = o esforço recomendado, title e name curtos, prompt = o comando completo que o agente deve executar (tarefa, arquivos, restrições, critério de pronto) e background com pelo menos 80 caracteres. O mod anexa sozinho ao prompt o protocolo de retorno do agente e, se você esquecer o effort, põe o da classificação.',
+  '3. Delegue com mcp__ccd_session__start_session: initiation "user_asked", context "fresh", model = o id recomendado (informe sempre, inclusive para Opus), effort = o esforço recomendado, title e name curtos, prompt = o comando completo que o agente deve executar (tarefa, arquivos, restrições, critério de pronto) e background com pelo menos 80 caracteres. O mod anexa sozinho ao prompt o protocolo de retorno do agente e, se você esquecer o effort, põe o da classificação.',
   '4. Duas sessões que editam os mesmos arquivos não rodam ao mesmo tempo; use use_worktree true quando houver risco de sobreposição.',
   '5. Ficam com você: decisões de arquitetura, segurança e regra de negócio, integração final e revisão. Não delegue o que depende de contexto que só esta conversa tem.',
   '6. Ao citar uma sessão delegada para o usuário, diga o modelo dela (Haiku, Sonnet ou Opus); o mod já põe o modelo no início do título.',
@@ -481,10 +481,9 @@ function dicaEscalonar(d: Delegada, motivo: string): string {
     return `[orquestrador] ${quem} ${prox ? 'Esta já era uma reexecução escalada' : 'Ela já estava no Opus'}: não escale de novo. Resolva você mesmo ou pergunte ao usuário.`
   }
   const m = MODELOS[prox]
-  const modelo = prox === 'complexa' ? 'sem "model" (herda o Opus)' : `model "${m.id}"`
   return [
     `[orquestrador] ${quem}`,
-    `Se o bloqueio não for uma decisão que cabe a você ou ao usuário, escalone UMA vez: mcp__ccd_session__start_session (initiation "user_asked", context "fresh") ${modelo}, effort "${m.esforco}", title "${d.titulo} (escalada)", com a tarefa original abaixo mais o aviso "A tentativa anterior (${d.modelo}) bloqueou: ${motivo || 'sem motivo informado'}".`,
+    `Se o bloqueio não for uma decisão que cabe a você ou ao usuário, escalone UMA vez: mcp__ccd_session__start_session (initiation "user_asked", context "fresh") model "${m.id}", effort "${m.esforco}", title "${d.titulo} (escalada)", com a tarefa original abaixo mais o aviso "A tentativa anterior (${d.modelo}) bloqueou: ${motivo || 'sem motivo informado'}".`,
     `Tarefa original:\n${d.prompt ?? '(prompt não registrado: reescreva a partir do título)'}`,
   ].join('\n')
 }
@@ -688,11 +687,11 @@ export const register: Register = on => {
     const resultado = {
       nivel,
       modelo_recomendado: m.nome,
-      model_id: nivel === 'complexa' ? null : m.id,
+      model_id: m.id,
       effort: esforco,
       decisao:
         nivel === 'complexa'
-          ? `Mantenha com o Opus: faça nesta sessão, ou delegue a uma sessão sem "model" (herda o Opus) com effort "${esforco}" se for grande e independente.`
+          ? `Mantenha com o Opus: faça nesta sessão, ou delegue a uma sessão com model "${m.id}" e effort "${esforco}" se for grande e independente.`
           : `Delegue com start_session usando model "${m.id}" e effort "${esforco}".`,
       motivo,
     }
@@ -711,9 +710,13 @@ export const register: Register = on => {
     // Sem desvio pela marca no prompt: o teto, a deduplicação e o token valem sempre.
     if (!prompt) return next(e)
     const titulo = texto(ent.title) || 'tarefa delegada'
-    let model = texto(ent.model) || undefined
+    const pedido = texto(ent.model) || undefined
     const heur = classificarHeuristica(`${titulo}\n${prompt}`)
-    if (!model && heur.nivel !== 'complexa') model = MODELOS[heur.nivel].id
+    // Sempre com model, também nas complexas: sem ele a filha herda o modelo da mãe,
+    // que a proteção do Claude Code pode ter trocado (ex.: Opus 4.8). Em fork e na
+    // nuvem a ferramenta não aceita model, então o mod não põe um por conta própria.
+    const model = pedido ?? MODELOS[heur.nivel].id
+    const enviaModel = !!pedido || (ent.context !== 'fork' && ent.target !== 'cloud')
     const nivel = nivelDoModelo(model)
     // Esforço: o que o orquestrador passou; senão o pedido no texto; senão a heurística.
     // Sempre dentro da faixa do modelo escolhido.
@@ -763,7 +766,7 @@ export const register: Register = on => {
       }
       const r = await next({
         ...e,
-        ...(model ? { model } : {}),
+        ...(enviaModel ? { model } : {}),
         effort: esforco,
         title: tituloFinal,
         prompt: prompt + protocolo(titulo, MODELOS[nivel].nome, token),
@@ -1098,10 +1101,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text } = $.ui.resolve(e)
+    // next(e) vai junto na árvore para não esconder o que outros mods desenham na faixa.
     if (await read($, executor)) {
       return (
-        <Box>
+        <Box flexDirection="column">
           <Text dimColor>🔧 Agente executor · reporta ao orquestrador</Text>
+          {await next(e)}
         </Box>
       )
     }
@@ -1113,8 +1118,9 @@ export const register: Register = on => {
       ? ` · ${lista.length} delegada(s): Haiku ${cont.simples}, Sonnet ${cont.media}, Opus ${cont.complexa} · ✓ ${lista.filter(d => d.estado === 'concluida').length} ⚠ ${lista.filter(d => d.estado === 'bloqueada').length} …${lista.filter(d => d.estado === 'andamento').length}`
       : ' · nenhuma tarefa delegada ainda'
     return (
-      <Box>
+      <Box flexDirection="column">
         <Text dimColor>🧭 Orquestrador ativo{resumo}</Text>
+        {await next(e)}
       </Box>
     )
   })
