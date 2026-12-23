@@ -2,6 +2,7 @@
   "name": "claude-code-mods",
   "owner": { "name": "PizzaGalaticaHD" },
   "plugins": [
-    { "name": "orquestrador", "source": "./plugins/orquestrador" }
+    { "name": "orquestrador", "source": "./plugins/orquestrador" },
+    { "name": "melhorar-prompt", "source": "./plugins/melhorar-prompt" }
   ]
 }

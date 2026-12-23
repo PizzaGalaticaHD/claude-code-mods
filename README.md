@@ -2,27 +2,28 @@
 
 ![Claude Code Mods, com um fluxo de trabalho que se divide em três caminhos e volta a uma única seta](docs/capa.jpg)
 
-Mod para o Claude Code. O **Orquestrador** distribui subtarefas por modelo e esforço.
+Dois mods para o Claude Code. O **Orquestrador** distribui subtarefas por modelo e esforço. O **Melhorar Prompt** reescreve o texto da caixa de mensagem antes do envio.
 
-[Instalação](#instalação) · [Orquestrador](#orquestrador) · [Resultados dos testes](#resultados-dos-testes)
+[Instalação](#instalação) · [Orquestrador](#orquestrador) · [Melhorar Prompt](#melhorar-prompt) · [Resultados dos testes](#resultados-dos-testes)
 
 ## Instalação
 
 ### Pelo terminal
 
-Execute o comando abaixo. O Claude Code adiciona o marketplace quando necessário. Se a interface pedir confirmação, revise a origem e escolha o escopo.
+Execute o comando do mod que você quer instalar. O Claude Code adiciona o marketplace quando necessário. Se a interface pedir confirmação, revise a origem e escolha o escopo.
 
 ```bash
 claude plugin install orquestrador --marketplace PizzaGalaticaHD/claude-code-mods
+claude plugin install melhorar-prompt --marketplace PizzaGalaticaHD/claude-code-mods
 ```
 
-Dentro de uma sessão interativa no terminal, o mesmo comando está disponível com `/plugin install` no lugar de `claude plugin install`.
+Dentro de uma sessão interativa no terminal, os mesmos comandos estão disponíveis com `/plugin install` no lugar de `claude plugin install`.
 
 ### Pelo app desktop
 
-Abra a aba **Code**. No menu **+** ao lado da caixa de mensagem, abra **Plugins → Add marketplace**, informe `PizzaGalaticaHD/claude-code-mods` e use **Add plugin** para instalar o Orquestrador.
+Abra a aba **Code**. No menu **+** ao lado da caixa de mensagem, abra **Plugins → Add marketplace**, informe `PizzaGalaticaHD/claude-code-mods` e use **Add plugin** para instalar o mod desejado.
 
-O mod usa hooks de módulo do Claude Code e depende das ferramentas de sessão para iniciar delegadas. A seção de [verificação](docs/eficiencia.md) registra a versão testada e o alcance dos testes.
+Os mods usam hooks de módulo do Claude Code. O Orquestrador também depende das ferramentas de sessão para iniciar delegadas. A seção de [verificação](docs/eficiencia.md) registra a versão testada e o alcance dos testes.
 
 ## Orquestrador
 
@@ -68,6 +69,16 @@ A seleção automática começa vazia. Substitua `meu-repositorio` por uma expre
 Use `/orquestrar codex` para conferir a configuração ou `/orquestrar codex desliga` para desativar a revisão automática.
 
 </details>
+
+## Melhorar Prompt
+
+Escreva seu pedido e clique em **✨ Melhorar prompt**, acima da caixa de mensagem. O Sonnet reescreve o texto de forma mais clara e estruturada, com a instrução de manter a intenção, os nomes de arquivos, os comandos e as restrições do original. O resultado fica na caixa para você revisar, e nada é enviado à conversa automaticamente.
+
+> **Antes.** oi, arruma o bug do login q ta quebrando
+>
+> **Depois.** Corrija o bug que quebra o login.
+
+**↺ Desfazer** traz o texto original de volta até o próximo envio. Se você editar a caixa durante a reescrita, o mod não substitui nada. Cada clique faz uma chamada ao modelo.
 
 ## Resultados dos testes
 
