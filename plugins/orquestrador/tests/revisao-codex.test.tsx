@@ -22,7 +22,7 @@ function engine(on: any, w: Mundo) {
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'orquestrar' } }))
   on('tool.register', (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__orquestrador__${e.name}` } }))
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: 'claude-opus-5-6' }))
   let t = 1000
   on('clock.now', () => ({ value: (t += 5000) }))
   // O fn roda quando o evento resolve: 0 ms resolve já; o limite de 20 min nunca.
@@ -86,7 +86,7 @@ async function delegarEConcluir($: any) {
     title: 'Função media',
     prompt: 'Implementar media em `calc.js` com testes.',
     background: 'x'.repeat(90),
-    model: 'claude-sonnet-5-5',
+    model: 'claude-sonnet-5-6',
   })
   await $.prompt.submit({ text: 'O agente reportou: TAREFA CONCLUÍDA: Função media\narquivos: calc.js' })
 }
